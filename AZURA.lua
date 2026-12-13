@@ -1,8 +1,30 @@
 
-local EmbeddedAssets = {}
-
 local startup = { Status = 'waiting' }
 shared.azuraStartup = startup
+
+local assetsOK, EmbeddedAssets = pcall(function()
+    local source = game:HttpGet('https://raw.githubusercontent.com/Noveign/AZURA/main/EmbeddedAssets.generated.lua')
+    local chunk, reason = loadstring(source)
+    if not chunk then
+        error(reason, 0)
+    end
+    return chunk()
+end)
+
+if not assetsOK then
+    startup.Status = 'Asset loading failed'
+    startup.Error = tostring(EmbeddedAssets)
+    return
+end
+
+if type(EmbeddedAssets) ~= 'table'
+    or type(EmbeddedAssets.silk) ~= 'function'
+    or type(EmbeddedAssets.grid) ~= 'function'
+    or type(EmbeddedAssets.cape) ~= 'function'
+    or type(EmbeddedAssets.branding) ~= 'function' then
+    startup.Status = 'Invalid assets'
+    return
+end
 
 local vape, fsf, thefunny
 local function initializeDependency()
@@ -61,7 +83,7 @@ local function initializeDependency()
     end
 
     function api.notify(message, duration, kind)
-        return vape:CreateNotification('AZURA', tostring(message), duration or 4, kind or 'info')
+        return vape:CreateNotification('thefunny', tostring(message), duration or 4, kind or 'info')
     end
 
     shared.thefunny = api
@@ -518,7 +540,7 @@ local state = {
     Vape = vape,
     FSF = fsf,
     Applier = thefunny,
-    ReloadVersion = 35,
+    ReloadVersion = 36,
     Initializing = true,
     Status = 'initializing',
     GalaxyPanels = 0,
@@ -547,25 +569,31 @@ local function alive()
     return not state.Cleaning and not state.CoreUninjecting and not state.Disposed and shared.azuraCosmetics == state and shared.vape == vape and shared.vapeuniversal == fsf and not fsf.Destroyed
 end
 
+local function loadAzuraImage(name, bytes)
+    assert(type(name) == 'string' and name:match('^[%w_%-]+%.png$'), 'Invalid AZURA image name')
+    assert(type(bytes) == 'string' and bytes:sub(1, 8) == '\137PNG\r\n\26\n', 'Invalid AZURA image')
+    assert(alive(), 'AZURA session inactive')
+    local root = 'AZURA_assets'
+    if not isfolder(root) then
+        makefolder(root)
+    end
+    local path = root .. '/AZURA_v36_' .. name
+    if not isfile(path) or readfile(path) ~= bytes then
+        writefile(path, bytes)
+    end
+    assert(readfile(path) == bytes, 'AZURA asset verification failed')
+    local id = getcustomasset(path)
+    assert(type(id) == 'string' and id ~= '', 'AZURA image unavailable')
+    return id, path
+end
+
 local function getSilkTexture()
     if state.SilkAssetChecked then
         return state.SilkTextureId
     end
     state.SilkAssetChecked = true
     local ok, result = pcall(function()
-        local dir = 'newvape/assets/azura'
-        if not isfolder(dir) then
-            makefolder(dir)
-        end
-        local path = dir .. '/silk-field-v6.png'
-        if not isfile(path) then
-            local bytes = base64decode(EmbeddedAssets.silk())
-            assert(type(bytes) == 'string' and bytes:sub(1, 8) == '\137PNG\r\n\26\n', 'invalid silk PNG')
-            writefile(path, bytes)
-        end
-        local id = getcustomasset(path)
-        assert(type(id) == 'string' and id ~= '', 'silk asset unavailable')
-        return id
+        return loadAzuraImage('silk.png', base64decode(EmbeddedAssets.silk()))
     end)
     if ok then
         state.SilkTextureId = result
@@ -730,7 +758,7 @@ local function installNotifications()
     end
 
     local function wrapped(self, title, message, duration, kind, ...)
-        if type(title) == 'string' and title:lower() == 'thefunny' then
+        if alive() and type(title) == 'string' and title:lower() == 'thefunny' then
             title = 'AZURA'
         end
         return original(self, title, message, duration, kind, ...)
@@ -777,6 +805,14 @@ local function installGalaxy()
     local oldHue, oldSat, oldValue, oldNotch = theme.Hue, theme.Sat, theme.Value, theme.Notch
     local wasRainbow, wasCustom = theme.Rainbow, theme.CustomColor
     local themeSetter, themeToggle, themeLoad = theme.SetValue, theme.Toggle, theme.Load
+    local themeSave = theme.Save
+    local stockTheme = {}
+    local savedTheme = type(themeSave) == 'function' and pcall(themeSave, theme, stockTheme)
+    local function stockSave(self, output)
+        for key, value in pairs(stockTheme) do
+            output[key] = type(value) == 'table' and table.clone(value) or value
+        end
+    end
     if theme.Rainbow and type(themeToggle) == 'function' then
         themeToggle(theme)
     end
@@ -802,7 +838,13 @@ local function installGalaxy()
         return lockedSet(self)
     end
     theme.SetValue, theme.Toggle, theme.Load = lockedSet, lockedToggle, lockedLoad
+    if savedTheme and next(stockTheme) ~= nil then
+        theme.Save = stockSave
+    end
     undo(function()
+        if theme.Save == stockSave then
+            theme.Save = themeSave
+        end
         theme.SetValue, theme.Toggle, theme.Load = themeSetter, themeToggle, themeLoad
         if not wasCustom and oldNotch then
             themeSetter(theme, nil, nil, nil, oldNotch)
@@ -3380,20 +3422,7 @@ local function installCape()
     assert(type(cape) == 'table', 'Native Cape unavailable')
     assert(type(base64decode) == 'function' and type(getcustomasset) == 'function', 'Local image asset API unavailable')
 
-    local root = 'newvape/assets/azura'
-    if not isfolder(root) then
-        makefolder(root)
-    end
-
-    local path = root .. '/cape.png'
-    local bytes = base64decode(EmbeddedAssets.cape())
-    assert(bytes:sub(1, 8) == '\137PNG\r\n\26\n', 'Invalid cape image')
-    if not isfile(path) or readfile(path) ~= bytes then
-        writefile(path, bytes)
-    end
-
-    local asset = getcustomasset(path)
-    assert(type(asset) == 'string' and #asset > 0, 'Cape asset unavailable')
+    local asset, path = loadAzuraImage('cape.png', base64decode(EmbeddedAssets.cape()))
 
     local player = game:GetService('Players').LocalPlayer
     local white = Color3.new(1, 1, 1)
@@ -3852,6 +3881,9 @@ local function installLifecycle()
                 pcall(state.SaveConfig, false)
             end
             state.CoreUninjecting = true
+            if type(state.RestoreBranding) == 'function' then
+                pcall(state.RestoreBranding)
+            end
             local result = table.pack(pcall(original, self, ...))
             terminate()
             if not result[1] then
@@ -3934,8 +3966,11 @@ if not alive() then
     return state
 end
 local brandingOK, brandingError = true, nil
-if type(shared.azuraBranding) ~= 'function' then
+do
     brandingOK, brandingError = pcall(function()
+        if type(shared.azuraBranding) == 'function' then
+            shared.azuraBranding()
+        end
         local assets = EmbeddedAssets.branding()
         local vape = shared.vape
         assert(vape and shared.thefunny, 'Load Vape and VapeTikiMod first')
@@ -3951,11 +3986,6 @@ if type(shared.azuraBranding) ~= 'function' then
         assert(header and badge and watermark and waterbadge,
             'AZURA: unrecognized GUI layout; no images changed')
 
-        local root = 'newvape/assets/azura'
-        assert(isfolder('newvape/assets'), 'AZURA: expected asset directory not found')
-        if not isfolder(root) then
-            makefolder(root)
-        end
         local ids = {}
         local function u32(s, i)
             local a, b, c, d = string.byte(s, i, i + 3)
@@ -3966,18 +3996,9 @@ if type(shared.azuraBranding) ~= 'function' then
             local bytes = base64decode(encoded)
             assert(#bytes >= 24 and bytes:sub(1, 8) == '\137PNG\r\n\26\n' and u32(bytes, 17) == w and u32(bytes, 21) == h,
                 'AZURA: invalid asset ' .. name)
-            local path = root .. '/' .. name
-            if not isfile(path) or readfile(path) ~= bytes then
-                writefile(path, bytes)
-            end
-            local id = getcustomasset(path)
-            assert(type(id) == 'string' and #id > 0, 'AZURA: could not load ' .. name)
-            ids[name] = id
+            ids[name] = loadAzuraImage(name, bytes)
         end
 
-        if type(shared.azuraBranding) == 'function' then
-            shared.azuraBranding()
-        end
         local undo, connections = {}, {}
         local function set(obj, prop, value)
             local old = obj[prop]
@@ -3997,7 +4018,7 @@ if type(shared.azuraBranding) ~= 'function' then
                     set(gradient, 'Enabled', false)
                 end
                 table.insert(connections, obj:GetPropertyChangedSignal('ImageColor3'):Connect(function()
-                    if obj.ImageColor3 ~= white then
+                    if alive() and obj.ImageColor3 ~= white then
                         obj.ImageColor3 = white
                     end
                 end))
@@ -4005,14 +4026,14 @@ if type(shared.azuraBranding) ~= 'function' then
         end
 
         local function cleanup()
-            for _, c in ipairs(connections) do
-                c:Disconnect()
-            end
-            table.clear(connections)
+            disconnectAll(connections)
             for i = #undo, 1, -1 do
                 pcall(undo[i])
             end
             table.clear(undo)
+            if state.RestoreBranding == cleanup then
+                state.RestoreBranding = nil
+            end
             if shared.azuraBranding == cleanup then
                 shared.azuraBranding = nil
             end
@@ -4037,6 +4058,7 @@ if type(shared.azuraBranding) ~= 'function' then
             error(err)
         end
         shared.azuraBranding = cleanup
+        state.RestoreBranding = cleanup
         return cleanup
     end)
 end
