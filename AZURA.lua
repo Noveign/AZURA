@@ -555,7 +555,7 @@ local state = {
     Vape = vape,
     FSF = fsf,
     Applier = thefunny,
-    ReloadVersion = 40,
+    ReloadVersion = 41,
     Initializing = true,
     Status = 'initializing',
     GalaxyPanels = 0,
@@ -863,6 +863,141 @@ local function installNotifications()
     end
 end
 
+local function installThemeLock()
+    local theme = vape.GUIColor
+    assert(type(theme) == 'table' and type(theme.SetValue) == 'function', 'GUI theme unavailable')
+    local original = {
+        SetValue = theme.SetValue,
+        Toggle = theme.Toggle,
+        Load = theme.Load,
+        Save = theme.Save
+    }
+    local hue, sat, val = Color3.fromRGB(153, 121, 237):ToHSV()
+    local native = {
+        Hue = theme.Hue,
+        Sat = theme.Sat,
+        Value = theme.Value,
+        Notch = theme.Notch,
+        CustomColor = theme.CustomColor,
+        Rainbow = theme.Rainbow
+    }
+    local saved = {}
+    local savedOK = type(original.Save) == 'function' and pcall(original.Save, theme, saved)
+    if not savedOK or next(saved) == nil then
+        saved = { ['GUI Theme'] = table.clone(native) }
+    end
+    local hidden, connections = {}, {}
+    local stopped = false
+    local function removeRainbowEntry()
+        local list = vape.RainbowTable
+        if type(list) == 'table' then
+            for i = #list, 1, -1 do
+                if list[i] == theme then
+                    table.remove(list, i)
+                end
+            end
+        end
+    end
+    local function applyPurple(force)
+        if stopped or not alive() then
+            return
+        end
+        removeRainbowEntry()
+        theme.Rainbow = false
+        if force or theme.Hue ~= hue or theme.Sat ~= sat or theme.Value ~= val or not theme.CustomColor then
+            local ok, err = pcall(original.SetValue, theme, hue, sat, val)
+            theme.Hue, theme.Sat, theme.Value = hue, sat, val
+            theme.Notch, theme.CustomColor = nil, true
+            if not ok then
+                state.ThemeUpdateError = tostring(err)
+            end
+        end
+    end
+    local function lockedSet()
+        applyPurple(false)
+    end
+    local function lockedToggle()
+        applyPurple(false)
+    end
+    local function lockedLoad()
+        applyPurple(false)
+    end
+    local function lockedSave(self, output)
+        if stopped and type(original.Save) == 'function' then
+            return original.Save(self, output)
+        end
+        for key, value in pairs(saved) do
+            output[key] = type(value) == 'table' and table.clone(value) or value
+        end
+    end
+    local function restore()
+        if stopped then
+            return
+        end
+        stopped = true
+        disconnectAll(connections)
+        if theme.SetValue == lockedSet then theme.SetValue = original.SetValue end
+        if theme.Toggle == lockedToggle then theme.Toggle = original.Toggle end
+        if theme.Load == lockedLoad then theme.Load = original.Load end
+        if theme.Save == lockedSave then theme.Save = original.Save end
+        for obj, visible in pairs(hidden) do
+            pcall(function()
+                if obj.Parent then obj.Visible = visible end
+            end)
+        end
+        table.clear(hidden)
+        removeRainbowEntry()
+        theme.Rainbow = false
+        local gui = vape.gui
+        if shared.vape == vape and typeof(gui) == 'Instance' and gui.Parent then
+            if native.CustomColor or native.Rainbow or not native.Notch then
+                pcall(original.SetValue, theme, native.Hue, native.Sat, native.Value)
+            else
+                pcall(original.SetValue, theme, nil, nil, nil, native.Notch)
+            end
+            if native.Rainbow and type(original.Toggle) == 'function' then
+                pcall(original.Toggle, theme)
+            end
+        end
+        theme.Hue, theme.Sat, theme.Value = native.Hue, native.Sat, native.Value
+        theme.Notch, theme.CustomColor, theme.Rainbow = native.Notch, native.CustomColor, native.Rainbow
+        if native.Rainbow and type(vape.RainbowTable) == 'table' and not table.find(vape.RainbowTable, theme) then
+            table.insert(vape.RainbowTable, theme)
+        end
+        if shared.vape == vape and typeof(gui) == 'Instance' and gui.Parent and type(vape.UpdateGUI) == 'function' then
+            pcall(vape.UpdateGUI, vape, native.Hue, native.Sat, native.Value, true)
+        end
+        if state.RestoreTheme == restore then
+            state.RestoreTheme = nil
+        end
+    end
+    state.RestoreTheme = restore
+    undo(restore)
+    if theme.Rainbow and type(original.Toggle) == 'function' then
+        local ok, err = pcall(original.Toggle, theme)
+        if not ok then state.ThemeRainbowError = tostring(err) end
+    end
+    applyPurple(true)
+    theme.SetValue, theme.Toggle, theme.Load, theme.Save = lockedSet, lockedToggle, lockedLoad, lockedSave
+    local slider = theme.Object
+    if typeof(slider) == 'Instance' and slider.Parent then
+        local parent = slider.Parent
+        local prefix = slider.Name
+        local function hide(obj)
+            if not alive() or stopped or not obj:IsA('GuiObject') or hidden[obj] ~= nil then return end
+            if obj ~= slider and obj.Name ~= prefix .. 'Custom color' and obj.Name ~= prefix .. 'Saturation' and obj.Name ~= prefix .. 'Vibrance' then return end
+            hidden[obj] = obj.Visible
+            obj.Visible = false
+            connections[#connections + 1] = obj:GetPropertyChangedSignal('Visible'):Connect(function()
+                if alive() and not stopped and obj.Parent and obj.Visible then obj.Visible = false end
+            end)
+        end
+        for _, obj in ipairs(parent:GetChildren()) do hide(obj) end
+        connections[#connections + 1] = parent.ChildAdded:Connect(hide)
+    end
+    state.ThemeLocked = true
+end
+
 local function installGalaxy()
     local main = vape.Categories and vape.Categories.Main
     local mainWindow = main and main.Object
@@ -906,7 +1041,7 @@ local function installGalaxy()
 
     local function muted(c)
         local _, saturation, value = c:ToHSV()
-        if saturation <= .16 or value <= .07 then
+        if saturation <= .025 or value <= .025 then
             return c
         end
         return Color3.fromHSV(.735, math.min(saturation, .48), value)
@@ -1058,12 +1193,7 @@ local function installGalaxy()
             end
             if r.native and r.native.Parent then
                 pcall(function()
-                    local module = r.module
-                    if module and type(module.Enabled) == 'boolean' then
-                        r.native.Enabled = module.Enabled
-                    else
-                        r.native.Enabled = r.nativeWas
-                    end
+                    r.native.Enabled = r.nativeWas
                 end)
             end
         end
@@ -1274,26 +1404,50 @@ local function installGalaxy()
         return false
     end
 
-    local function categoryImage(obj, root)
-        local p = obj
-        while p and p ~= root do
-            if p.Name == 'Icon' and (p:IsA('ImageLabel') or p:IsA('ImageButton')) then
-                local parent = p.Parent
-                if not parent then
-                    return false
-                end
-                for _, category in pairs(vape.Categories or {}) do
-                    if category.Object == parent or (category.Button and category.Button.Object == parent) then
-                        return true
-                    end
-                end
-                if parent:IsA('TextButton') and parent:IsDescendantOf(mainWindow) then
-                    return true
-                end
-            end
-            p = p.Parent
+    local categoryImages = {
+        Combat = 'rbxassetid://14368312652',
+        Blatant = 'rbxassetid://14368306745',
+        Render = 'rbxassetid://14368350193',
+        Utility = 'rbxassetid://14368359107',
+        World = 'rbxassetid://14368362492',
+        Inventory = 'rbxassetid://14928011633',
+        Friends = 'rbxassetid://14397462778',
+        Targets = 'rbxassetid://14397462778',
+        Profiles = 'rbxassetid://14397465323',
+        ['Text GUI'] = 'rbxassetid://14368355456',
+        ['Target Info'] = 'rbxassetid://14368354234',
+        Radar = 'rbxassetid://14368343291'
+    }
+
+    local function categoryImage(obj)
+        if obj.Name ~= 'Icon' or not obj.Parent or not (obj:IsA('ImageLabel') or obj:IsA('ImageButton')) then
+            return nil
         end
-        return false
+        local parent = obj.Parent
+        for name, category in pairs(vape.Categories or {}) do
+            if category.Object == parent or (category.Button and category.Button.Object == parent) then
+                return categoryImages[name]
+            end
+        end
+        if parent:IsDescendantOf(mainWindow) then
+            return categoryImages[parent.Name:gsub('Category$', '')]
+        end
+    end
+
+    local function iconTint(c)
+        local _, saturation, value = c:ToHSV()
+        if saturation <= .025 then
+            return c
+        end
+        return Color3.fromHSV(.735, math.min(saturation, .25), value)
+    end
+
+    local function purpleGradient(sequence)
+        local points = {}
+        for i, point in ipairs(sequence.Keypoints) do
+            points[i] = ColorSequenceKeypoint.new(point.Time, muted(point.Value))
+        end
+        return ColorSequence.new(points)
     end
 
     local function colorControl(obj, root)
@@ -1384,23 +1538,34 @@ local function installGalaxy()
     end
 
     local function style(root, obj)
-        if not belongs(obj, root) or excluded(obj, root) or themeControl(obj, root) or categoryImage(obj, root) then
+        if not belongs(obj, root) or excluded(obj, root) or themeControl(obj, root) then
             return
         end
         if not obj:IsA('GuiObject') then
-            if obj:IsA('UIStroke') and (tooltipAncestor(obj, root) or dropdown(obj, root)) then
+            if obj:IsA('UIStroke') and not colorControl(obj, root) then
                 local r = record(obj, root)
-                target(r, 'Color', TIP_BORDER)
+                target(r, 'Color', (tooltipAncestor(obj, root) or dropdown(obj, root)) and TIP_BORDER or muted)
                 local previous = styling
                 styling = true
                 apply(r)
                 styling = previous
                 return
             end
-            if obj:IsA('UIGradient') and obj.Parent and records[obj.Parent] then
-                local r = records[obj.Parent]
-                attachNative(r)
-                mark(r)
+            if obj:IsA('UIGradient') and obj.Parent then
+                local parent = obj.Parent
+                local existing = records[parent]
+                if existing then
+                    attachNative(existing)
+                    mark(existing)
+                end
+                if not colorControl(obj, root) and not logos[parent.Name] then
+                    local r = record(obj, root)
+                    target(r, 'Color', purpleGradient)
+                    local previous = styling
+                    styling = true
+                    apply(r)
+                    styling = previous
+                end
             end
             return
         end
@@ -1424,7 +1589,13 @@ local function installGalaxy()
         local p = obj.Parent
         local r = record(obj, root)
         local inColor = colorControl(obj, root)
-        if isTooltip(obj) then
+        local categoryAsset = categoryImage(obj)
+        if categoryAsset then
+            r.kind = 'category-icon'
+            target(r, 'Image', categoryAsset)
+            target(r, 'ImageColor3', iconTint)
+            suppressNative(r)
+        elseif isTooltip(obj) then
             styleTooltip(r)
         elseif tooltipAncestor(obj, root) then
             if obj:IsA('TextLabel') or obj:IsA('TextButton') then
@@ -1455,13 +1626,7 @@ local function installGalaxy()
             end
             if obj:IsA('ImageLabel') or obj:IsA('ImageButton') then
                 if not logos[p.Name] then
-                    if chrome[obj.Name] or chrome[p.Name] then
-                        target(r, 'ImageColor3', function(c)
-                            return colored(c) and WHITE or c
-                        end)
-                    else
-                        target(r, 'ImageColor3', muted)
-                    end
+                    target(r, 'ImageColor3', iconTint)
                 end
             end
             if panel(obj) and not protected[obj.Name] then
@@ -1529,6 +1694,17 @@ local function installGalaxy()
         styling = previous
     end
 
+    local function safeStyle(root, obj)
+        local previous = styling
+        local ok, err = pcall(style, root, obj)
+        styling = previous
+        if not ok then
+            state.SilkStyleError = tostring(err)
+            local r = records[obj]
+            if r then pcall(release, r, true) end
+        end
+    end
+
     local function register(root)
         if typeof(root) ~= 'Instance' or scopes[root] or not root:IsA('GuiObject') or not root.Parent then
             return
@@ -1560,10 +1736,10 @@ local function installGalaxy()
                 deadScopes[root] = true
             end
         end)
-        style(root, root)
+        safeStyle(root, root)
         stats.InitialScans = stats.InitialScans + 1
         for _, obj in ipairs(root:GetDescendants()) do
-            style(root, obj)
+            safeStyle(root, obj)
         end
     end
     local heartbeat
@@ -1643,7 +1819,7 @@ local function installGalaxy()
         end
         for root in pairs(scopes) do
             if belongs(obj, root) then
-                style(root, obj)
+                safeStyle(root, obj)
                 return
             end
         end
@@ -1781,9 +1957,10 @@ local function installGalaxy()
         for obj, root in pairs(pending) do
             pending[obj] = nil
             if root == false then
-                register(obj)
+                local ok, err = pcall(register, obj)
+                if not ok then state.SilkStyleError = tostring(err) end
             else
-                style(root, obj)
+                safeStyle(root, obj)
             end
             count = count + 1
             if count >= 120 then
@@ -1811,7 +1988,8 @@ local function installGalaxy()
         if elapsed >= 1 / 60 then
             local step = math.min(elapsed, .10)
             elapsed = 0
-            animate(step)
+            local ok, err = pcall(animate, step)
+            if not ok then state.SilkAnimationError = tostring(err) end
         end
     end)
     state.GalaxyPanels = stats.ImageSurfaces + stats.GradientSurfaces
@@ -4007,6 +4185,9 @@ local function installLifecycle()
                 pcall(state.SaveConfig, false)
             end
             state.CoreUninjecting = true
+            if type(state.RestoreTheme) == 'function' then
+                pcall(state.RestoreTheme)
+            end
             if type(state.RestoreBranding) == 'function' then
                 pcall(state.RestoreBranding)
             end
@@ -4078,6 +4259,13 @@ if not notificationOK then
 end
 if not alive() then
     return state
+end
+local themeOK, themeError = pcall(installThemeLock)
+if not themeOK then
+    state.ThemeError = tostring(themeError)
+    if type(state.RestoreTheme) == 'function' then
+        pcall(state.RestoreTheme)
+    end
 end
 local beforeGalaxy = #globalUndo
 local galaxyOK, galaxyResult = pcall(installGalaxy)
@@ -4247,7 +4435,7 @@ if not configOK then
     end
 end
 state.Initializing = false
-if lifecycleOK and galaxyOK and brandingOK and skyOK and lightingOK and colorsOK and featureOK and notificationOK and capeOK and configOK then
+if lifecycleOK and themeOK and galaxyOK and brandingOK and skyOK and lightingOK and colorsOK and featureOK and notificationOK and capeOK and configOK then
     state.Status = 'ready'
 else
     state.Status = 'partial'
