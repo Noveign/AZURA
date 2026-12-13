@@ -3,7 +3,7 @@ local startup = { Status = 'waiting' }
 shared.azuraStartup = startup
 
 local assetsOK, EmbeddedAssets = pcall(function()
-    local source = game:HttpGet('https://raw.githubusercontent.com/Noveign/AZURA/main/EmbeddedAssets.generated.lua')
+    local source = game:HttpGet('https://raw.githubusercontent.com/Noveign/AZURA/main/EmbeddedAssets.generated.lua', true)
     local chunk, reason = loadstring(source)
     if not chunk then
         error(reason, 0)
@@ -39,7 +39,7 @@ local function initializeDependency()
     local deadline = os.clock() + 30
     repeat
         vape, fsf = shared.vape, shared.vapeuniversal
-        if vape and fsf and fsf.Ready and not fsf.Destroyed and type(fsf.CreateModule) == 'function' then
+        if vape and fsf and fsf.Ready and not fsf.Destroyed and type(fsf.CreateModule) == 'function' and not vape.Init then
             break
         end
         if os.clock() >= deadline then
@@ -410,8 +410,19 @@ do
         return result, errors
     end
 
-    function ConfigCodec.restore(snapshot, report)
+    function ConfigCodec.restore(snapshot, report, owned)
         local records = ConfigCodec.records()
+        local allowed = {}
+        for _, entry in pairs(owned or {}) do
+            if type(entry) == 'table' and type(entry.Module) == 'table' then
+                allowed[entry.Module] = true
+            end
+        end
+        for key, record in pairs(records) do
+            if not allowed[record.Object] then
+                records[key] = nil
+            end
+        end
         local function attempt(label, fn)
             local ok, err = pcall(fn)
             if not ok then
@@ -540,7 +551,7 @@ local state = {
     Vape = vape,
     FSF = fsf,
     Applier = thefunny,
-    ReloadVersion = 36,
+    ReloadVersion = 37,
     Initializing = true,
     Status = 'initializing',
     GalaxyPanels = 0,
@@ -569,22 +580,68 @@ local function alive()
     return not state.Cleaning and not state.CoreUninjecting and not state.Disposed and shared.azuraCosmetics == state and shared.vape == vape and shared.vapeuniversal == fsf and not fsf.Destroyed
 end
 
+local function decodeAzuraImage(encoded)
+    assert(type(encoded) == 'string', 'Invalid image data')
+    local decoder = base64decode
+    if type(decoder) ~= 'function' and type(crypt) == 'table' then
+        decoder = crypt.base64decode or (type(crypt.base64) == 'table' and crypt.base64.decode)
+    end
+    if type(decoder) == 'function' then
+        local ok, bytes = pcall(decoder, encoded)
+        if ok and type(bytes) == 'string' and bytes:sub(1, 8) == '\137PNG\r\n\26\n' then
+            return bytes
+        end
+    end
+    local alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    local lookup = {}
+    for index = 1, #alphabet do
+        lookup[alphabet:byte(index)] = index - 1
+    end
+    local output = {}
+    local accumulator, bits = 0, 0
+    for index = 1, #encoded do
+        local value = lookup[encoded:byte(index)]
+        if value ~= nil then
+            accumulator = accumulator * 64 + value
+            bits = bits + 6
+            if bits >= 8 then
+                bits = bits - 8
+                local power = 2 ^ bits
+                output[#output + 1] = string.char(math.floor(accumulator / power))
+                accumulator = accumulator % power
+            end
+        end
+    end
+    return table.concat(output)
+end
+
 local function loadAzuraImage(name, bytes)
     assert(type(name) == 'string' and name:match('^[%w_%-]+%.png$'), 'Invalid AZURA image name')
     assert(type(bytes) == 'string' and bytes:sub(1, 8) == '\137PNG\r\n\26\n', 'Invalid AZURA image')
     assert(alive(), 'AZURA session inactive')
-    local root = 'AZURA_assets'
-    if not isfolder(root) then
-        makefolder(root)
+    local registerImage = getcustomasset or getsynasset
+    assert(type(registerImage) == 'function', 'Local image asset API unavailable')
+    local errors = {}
+    for _, root in ipairs({ 'AZURA_assets', 'newvape/assets/azura' }) do
+        local ok, id, path = pcall(function()
+            if not isfolder(root) then
+                makefolder(root)
+            end
+            local file = root .. '/AZURA_v37_' .. name
+            if not isfile(file) or readfile(file) ~= bytes then
+                writefile(file, bytes)
+            end
+            assert(readfile(file) == bytes, 'AZURA asset verification failed')
+            local asset = registerImage(file)
+            assert(type(asset) == 'string' and asset ~= '', 'AZURA image unavailable')
+            return asset, file
+        end)
+        if ok then
+            return id, path
+        end
+        errors[#errors + 1] = tostring(id)
     end
-    local path = root .. '/AZURA_v36_' .. name
-    if not isfile(path) or readfile(path) ~= bytes then
-        writefile(path, bytes)
-    end
-    assert(readfile(path) == bytes, 'AZURA asset verification failed')
-    local id = getcustomasset(path)
-    assert(type(id) == 'string' and id ~= '', 'AZURA image unavailable')
-    return id, path
+    error(table.concat(errors, ' | '), 0)
 end
 
 local function getSilkTexture()
@@ -593,7 +650,7 @@ local function getSilkTexture()
     end
     state.SilkAssetChecked = true
     local ok, result = pcall(function()
-        return loadAzuraImage('silk.png', base64decode(EmbeddedAssets.silk()))
+        return loadAzuraImage('silk.png', decodeAzuraImage(EmbeddedAssets.silk()))
     end)
     if ok then
         state.SilkTextureId = result
@@ -605,9 +662,12 @@ end
 
 local function installNotifications()
     local mainWindow = vape.Categories and vape.Categories.Main and vape.Categories.Main.Object
-    local root = mainWindow and mainWindow:FindFirstAncestorOfClass('ScreenGui')
+    local root = typeof(vape.gui) == 'Instance' and vape.gui or (typeof(vape.GUI) == 'Instance' and vape.GUI or nil)
+    if not root and typeof(mainWindow) == 'Instance' then
+        root = mainWindow:FindFirstAncestorOfClass('ScreenGui')
+    end
     local folder = root and root:FindFirstChild('Notifications', true)
-    assert(folder and folder:IsA('Folder'), 'native notification container unavailable')
+    assert(folder and (folder:IsA('Folder') or folder:IsA('GuiObject')), 'native notification container unavailable')
     local original = vape.CreateNotification
     assert(type(original) == 'function', 'native notification API unavailable')
     local blue = Color3.fromRGB(75, 155, 255)
@@ -765,8 +825,15 @@ local function installNotifications()
     end
 
     local connection = folder.DescendantAdded:Connect(function(obj)
-        if obj.Name == 'Progress' and obj.Parent and obj.Parent.Parent == folder then
-            task.defer(safeStyle, obj.Parent)
+        if not alive() then
+            return
+        end
+        local toast = obj
+        while toast.Parent and toast.Parent ~= folder do
+            toast = toast.Parent
+        end
+        if toast.Parent == folder and toast.Name == 'Notification' then
+            task.defer(safeStyle, toast)
         end
     end)
     local removed = folder.ChildRemoved:Connect(function(toast)
@@ -800,93 +867,6 @@ local function installGalaxy()
     assert(clickRoot, 'missing Vape click GUI')
     local accent = Color3.fromRGB(153, 121, 237)
     local white = Color3.new(1, 1, 1)
-    local theme = vape.GUIColor
-    assert(type(theme) == 'table' and type(theme.SetValue) == 'function', 'unsupported GUI Theme control')
-    local oldHue, oldSat, oldValue, oldNotch = theme.Hue, theme.Sat, theme.Value, theme.Notch
-    local wasRainbow, wasCustom = theme.Rainbow, theme.CustomColor
-    local themeSetter, themeToggle, themeLoad = theme.SetValue, theme.Toggle, theme.Load
-    local themeSave = theme.Save
-    local stockTheme = {}
-    local savedTheme = type(themeSave) == 'function' and pcall(themeSave, theme, stockTheme)
-    local function stockSave(self, output)
-        for key, value in pairs(stockTheme) do
-            output[key] = type(value) == 'table' and table.clone(value) or value
-        end
-    end
-    if theme.Rainbow and type(themeToggle) == 'function' then
-        themeToggle(theme)
-    end
-    local hue, sat, val = accent:ToHSV()
-    themeSetter(theme, hue, sat, val)
-    local function lockedSet(self)
-        if self.Rainbow and type(themeToggle) == 'function' then
-            themeToggle(self)
-        end
-        if self.Hue == hue and self.Sat == sat and self.Value == val then
-            return
-        end
-        return themeSetter(self, hue, sat, val)
-    end
-
-    local function lockedToggle(self)
-        if self.Rainbow then
-            return themeToggle(self)
-        end
-    end
-
-    local function lockedLoad(self)
-        return lockedSet(self)
-    end
-    theme.SetValue, theme.Toggle, theme.Load = lockedSet, lockedToggle, lockedLoad
-    if savedTheme and next(stockTheme) ~= nil then
-        theme.Save = stockSave
-    end
-    undo(function()
-        if theme.Save == stockSave then
-            theme.Save = themeSave
-        end
-        theme.SetValue, theme.Toggle, theme.Load = themeSetter, themeToggle, themeLoad
-        if not wasCustom and oldNotch then
-            themeSetter(theme, nil, nil, nil, oldNotch)
-        else
-            themeSetter(theme, oldHue, oldSat, oldValue)
-        end
-        if wasRainbow and not theme.Rainbow and type(themeToggle) == 'function' then
-            themeToggle(theme)
-        end
-    end)
-    local colorControl = theme.Object or (main.Options and main.Options['GUI Theme'] and main.Options['GUI Theme'].Object)
-    assert(typeof(colorControl) == 'Instance', 'GUI color slider not found')
-    local prefix = colorControl.Name
-    local hidden = {}
-    local function hide(obj)
-        if hidden[obj] or not obj:IsA('GuiObject') then
-            return
-        end
-        hidden[obj] = true
-        local visible = obj.Visible
-        obj.Visible = false
-        local c = obj:GetPropertyChangedSignal('Visible'):Connect(function()
-            if alive() and obj.Visible then
-                obj.Visible = false
-            end
-        end)
-        undo(function()
-            c:Disconnect()
-            if obj.Parent then
-                obj.Visible = visible
-            end
-        end)
-    end
-    hide(colorControl)
-    if colorControl.Parent then
-        for _, sibling in ipairs(colorControl.Parent:GetChildren()) do
-            if sibling.Name == prefix .. 'Custom color' or sibling.Name == prefix .. 'Saturation' or sibling.Name == prefix .. 'Vibrance' then
-                hide(sibling)
-            end
-        end
-    end
-
     local TEX_W, TEX_H = 1024, 640
     local grid = EmbeddedAssets.grid()
     local textureId = getSilkTexture()
@@ -898,30 +878,6 @@ local function installGalaxy()
     local TIP_BG = Color3.fromRGB(24, 22, 43)
     local TIP_BORDER = Color3.fromRGB(105, 85, 160)
     local DROP_BG = Color3.fromRGB(25, 28, 50)
-    local palette = vape.Libraries and vape.Libraries.uipallet
-    if type(palette) == 'table' then
-        local oldMain, oldText = palette.Main, palette.Text
-        local ok = pcall(function()
-            palette.Main = BASE
-            palette.Text = WHITE
-        end)
-        if ok then
-            state.NativePalettePatched = true
-            undo(function()
-                if palette.Main == BASE then
-                    palette.Main = oldMain
-                end
-                if palette.Text == WHITE then
-                    palette.Text = oldText
-                end
-            end)
-        else
-            pcall(function()
-                palette.Main = oldMain
-                palette.Text = oldText
-            end)
-        end
-    end
     local records, surfaces, scopes, pending, dirty, removed = {}, {}, {}, {}, {}, {}
     local deadScopes = {}
     local rootConnections = {}
@@ -940,8 +896,11 @@ local function installGalaxy()
     state.SilkMode = textureId and 'Shared baked silk' or 'Shared gradient fallback'
     state.MotionEnabled = true
     local function red(c)
-        local h, s, v = c:ToHSV()
-        return (h < .085 or h > .93) and s > .20 and v > .07
+        local h, saturation, value = c:ToHSV()
+        local theme = vape.GUIColor
+        local nativeHue = type(theme) == 'table' and theme.Hue or nil
+        local stockAccent = type(nativeHue) == 'number' and math.abs((h - nativeHue + .5) % 1 - .5) < .045
+        return (h < .085 or h > .93 or stockAccent) and saturation > .20 and value > .07
     end
 
     local function panel(obj)
@@ -3420,9 +3379,7 @@ end
 local function installCape()
     local cape = vape.Legit and vape.Legit.Modules and vape.Legit.Modules.Cape
     assert(type(cape) == 'table', 'Native Cape unavailable')
-    assert(type(base64decode) == 'function' and type(getcustomasset) == 'function', 'Local image asset API unavailable')
-
-    local asset, path = loadAzuraImage('cape.png', base64decode(EmbeddedAssets.cape()))
+    local asset, path = loadAzuraImage('cape.png', decodeAzuraImage(EmbeddedAssets.cape()))
 
     local player = game:GetService('Players').LocalPlayer
     local white = Color3.new(1, 1, 1)
@@ -3673,7 +3630,7 @@ local function installConfig(migration)
             saved[key] = entry
         end
     end
-    ConfigCodec.restore(saved, report)
+    ConfigCodec.restore(saved, report, state.OwnedModules)
     local lighting = state.AzuraLighting
     local lightingSaved = saved['module/AzuraLighting']
     if lighting and (type(lightingSaved) ~= 'table' or type(lightingSaved.Enabled) ~= 'boolean') and not lighting.Enabled then
@@ -3993,7 +3950,7 @@ do
         end
         for _, asset in ipairs(assets) do
             local name, w, h, encoded = table.unpack(asset)
-            local bytes = base64decode(encoded)
+            local bytes = decodeAzuraImage(encoded)
             assert(#bytes >= 24 and bytes:sub(1, 8) == '\137PNG\r\n\26\n' and u32(bytes, 17) == w and u32(bytes, 21) == h,
                 'AZURA: invalid asset ' .. name)
             ids[name] = loadAzuraImage(name, bytes)
@@ -4123,12 +4080,13 @@ end
 state.Initializing = false
 if lifecycleOK and galaxyOK and brandingOK and skyOK and lightingOK and colorsOK and featureOK and notificationOK and capeOK and configOK then
     state.Status = 'ready'
-    local toastOK, toastError = pcall(vape.CreateNotification, vape, 'AZURA', 'AZURA CLIENT LOADED!', 5, 'info')
-    if not toastOK then
-        state.NotificationError = tostring(toastError)
-    end
 else
     state.Status = 'partial'
 end
 startup.Status = state.Status
+local message = state.Status == 'ready' and 'AZURA CLIENT LOADED!' or 'AZURA PARTIALLY LOADED'
+local toastOK, toastError = pcall(vape.CreateNotification, vape, 'AZURA', message, 5, 'info')
+if not toastOK then
+    state.NotificationError = tostring(toastError)
+end
 return state
