@@ -326,7 +326,11 @@ do
         local http = game:GetService('HttpService')
         local result = type(prior) == 'table' and table.clone(prior) or {}
         local errors = 0
+        result['legit/Cape'] = nil
         for key, record in pairs(ConfigCodec.records()) do
+            if key == 'legit/Cape' then
+                continue
+            end
             local object = record.Object
             local old = type(result[key]) == 'table' and result[key] or {}
             local entry = table.clone(old)
@@ -551,7 +555,7 @@ local state = {
     Vape = vape,
     FSF = fsf,
     Applier = thefunny,
-    ReloadVersion = 38,
+    ReloadVersion = 40,
     Initializing = true,
     Status = 'initializing',
     GalaxyPanels = 0,
@@ -880,7 +884,6 @@ local function installGalaxy()
     local DROP_BG = Color3.fromRGB(25, 28, 50)
     local records, surfaces, scopes, pending, dirty, removed = {}, {}, {}, {}, {}, {}
     local deadScopes = {}
-    local chromeRecords = {}
     local rootConnections = {}
     local styling = false
     local stats = {
@@ -896,12 +899,17 @@ local function installGalaxy()
     state.SilkDiagnostics = stats
     state.SilkMode = textureId and 'Shared baked silk' or 'Shared gradient fallback'
     state.MotionEnabled = true
-    local function red(c)
-        local h, saturation, value = c:ToHSV()
-        local theme = vape.GUIColor
-        local nativeHue = type(theme) == 'table' and theme.Hue or nil
-        local stockAccent = type(nativeHue) == 'number' and math.abs((h - nativeHue + .5) % 1 - .5) < .045
-        return (h < .085 or h > .93 or stockAccent) and saturation > .20 and value > .07
+    local function colored(c)
+        local _, saturation, value = c:ToHSV()
+        return saturation > .16 and value > .07
+    end
+
+    local function muted(c)
+        local _, saturation, value = c:ToHSV()
+        if saturation <= .16 or value <= .07 then
+            return c
+        end
+        return Color3.fromHSV(.735, math.min(saturation, .48), value)
     end
 
     local function panel(obj)
@@ -970,6 +978,7 @@ local function installGalaxy()
             obj = obj,
             root = root,
             original = {},
+            applied = {},
             targets = {},
             connections = {},
             watched = {},
@@ -987,32 +996,19 @@ local function installGalaxy()
         end
     end
 
-    local function reconcile(r, prop)
-        if r.reconciling or records[r.obj] ~= r or not alive() or not belongs(r.obj, r.root) then
-            return
-        end
-        local wanted = r.targets[prop]
-        local current = r.obj[prop]
-        if type(wanted) == 'function' then
-            wanted = wanted(current)
-        end
-        if wanted ~= nil and wanted ~= current then
-            r.reconciling = true
-            write(r.obj, prop, wanted)
-            r.reconciling = false
-        end
-    end
-
     local function target(r, prop, value)
         if not r.watched[prop] then
             r.original[prop] = r.obj[prop]
             r.watched[prop] = true
             addConnection(r, r.obj:GetPropertyChangedSignal(prop), function()
-                if styling or r.reconciling then
+                if styling or records[r.obj] ~= r or not alive() then
                     return
                 end
-                reconcile(r, prop)
-                mark(r)
+                local current = r.obj[prop]
+                if current ~= r.applied[prop] then
+                    r.original[prop] = current
+                    mark(r)
+                end
             end)
         end
         r.targets[prop] = value
@@ -1026,11 +1022,16 @@ local function installGalaxy()
             r.before(r)
         end
         for prop, value in pairs(r.targets) do
+            local current = r.obj[prop]
+            if r.applied[prop] ~= nil and current ~= r.applied[prop] then
+                r.original[prop] = current
+            end
             local desired = value
             if type(value) == 'function' then
-                desired = value(r.obj[prop])
+                desired = value(r.original[prop])
             end
             if desired ~= nil then
+                r.applied[prop] = desired
                 write(r.obj, prop, desired)
             end
         end
@@ -1040,7 +1041,7 @@ local function installGalaxy()
         if records[r.obj] ~= r then
             return
         end
-        records[r.obj], dirty[r.obj], surfaces[r.obj], chromeRecords[r.obj] = nil, nil, nil, nil
+        records[r.obj], dirty[r.obj], surfaces[r.obj] = nil, nil, nil
         disconnectAll(r.connections)
         for _, made in ipairs(r.made) do
             pcall(function()
@@ -1050,12 +1051,19 @@ local function installGalaxy()
         if restore and r.obj.Parent then
             for prop, value in pairs(r.original) do
                 pcall(function()
-                    r.obj[prop] = value
+                    if r.obj[prop] == r.applied[prop] then
+                        r.obj[prop] = value
+                    end
                 end)
             end
             if r.native and r.native.Parent then
                 pcall(function()
-                    r.native.Enabled = r.nativeWas
+                    local module = r.module
+                    if module and type(module.Enabled) == 'boolean' then
+                        r.native.Enabled = module.Enabled
+                    else
+                        r.native.Enabled = r.nativeWas
+                    end
                 end)
             end
         end
@@ -1080,8 +1088,10 @@ local function installGalaxy()
         if g and g.Name:sub(1, 6) ~= 'AZURA_' then
             r.native, r.nativeWas = g, g.Enabled
             addConnection(r, g:GetPropertyChangedSignal('Enabled'), function()
-                if g.Enabled and alive() then
-                    write(g, 'Enabled', false)
+                if not styling and alive() then
+                    if g.Enabled then
+                        r.nativeWas = true
+                    end
                     mark(r)
                 end
             end)
@@ -1105,6 +1115,7 @@ local function installGalaxy()
     local function makeRow(r, isModule, inner)
         local obj = r.obj
         r.kind, r.isModule = 'row', isModule
+        r.module = isModule and moduleFor(obj) or nil
         r.hover = false
         attachNative(r)
         r.before = function(self)
@@ -1240,54 +1251,64 @@ local function installGalaxy()
         Logo = true,
         Logo2 = true
     }
-    local function colorControl(obj, root)
+    local function themeControl(obj, root)
+        local option = vape.GUIColor
+        local slider = type(option) == 'table' and option.Object or nil
+        if typeof(slider) ~= 'Instance' then
+            return false
+        end
+        local parent = slider.Parent
         local p = obj
         while p and p ~= root do
-            if p.Name == 'Preview' or p.Name == 'Rainbow' or p.Name == 'Slider' or p.Name == 'Fill' then
+            if p == slider then
                 return true
+            end
+            if p.Parent == parent then
+                local name, prefix = p.Name, slider.Name
+                if name == prefix .. 'Custom color' or name == prefix .. 'Saturation' or name == prefix .. 'Vibrance' then
+                    return true
+                end
             end
             p = p.Parent
         end
         return false
     end
 
-    local categoryImages = {
-        Combat = 'rbxassetid://14368312652',
-        Blatant = 'rbxassetid://14368306745',
-        Render = 'rbxassetid://14368350193',
-        Utility = 'rbxassetid://14368359107',
-        World = 'rbxassetid://14368362492'
-    }
-
-    local function categoryImage(obj)
-        if obj.Name ~= 'Icon' or not obj.Parent or not (obj:IsA('ImageLabel') or obj:IsA('ImageButton')) then
-            return nil
+    local function categoryImage(obj, root)
+        local p = obj
+        while p and p ~= root do
+            if p.Name == 'Icon' and (p:IsA('ImageLabel') or p:IsA('ImageButton')) then
+                local parent = p.Parent
+                if not parent then
+                    return false
+                end
+                for _, category in pairs(vape.Categories or {}) do
+                    if category.Object == parent or (category.Button and category.Button.Object == parent) then
+                        return true
+                    end
+                end
+                if parent:IsA('TextButton') and parent:IsDescendantOf(mainWindow) then
+                    return true
+                end
+            end
+            p = p.Parent
         end
-        local parent = obj.Parent
-        local name = parent.Name:gsub('Category$', '')
-        local category = vape.Categories and vape.Categories[name]
-        if category and (category.Object == parent or (category.Button and category.Button.Object == parent)) then
-            return categoryImages[name]
-        end
-        if parent:IsA('TextButton') and parent:IsDescendantOf(mainWindow) then
-            return categoryImages[name]
-        end
-        return nil
+        return false
     end
 
-    local function themeControl(obj)
-        local option = vape.GUIColor
-        local slider = type(option) == 'table' and option.Object or nil
-        if typeof(slider) ~= 'Instance' then
-            return false
-        end
-        if obj == slider then
-            return true
-        end
-        if obj.Parent == slider.Parent then
-            local name = obj.Name
-            local prefix = slider.Name
-            return name == prefix .. 'Custom color' or name == prefix .. 'Saturation' or name == prefix .. 'Vibrance'
+    local function colorControl(obj, root)
+        local p = obj
+        while p and p ~= root do
+            if p.Name == 'Preview' or p.Name == 'Rainbow' then
+                return true
+            end
+            if p:FindFirstChild('Preview') and p:FindFirstChild('Rainbow') then
+                return true
+            end
+            if p.Name:match('SliderCustom color$') or p.Name:match('SliderSaturation$') or p.Name:match('SliderVibrance$') then
+                return true
+            end
+            p = p.Parent
         end
         return false
     end
@@ -1363,7 +1384,7 @@ local function installGalaxy()
     end
 
     local function style(root, obj)
-        if not belongs(obj, root) or excluded(obj, root) then
+        if not belongs(obj, root) or excluded(obj, root) or themeControl(obj, root) or categoryImage(obj, root) then
             return
         end
         if not obj:IsA('GuiObject') then
@@ -1385,7 +1406,7 @@ local function installGalaxy()
         end
         local old = records[obj]
         if old then
-            if old.kind == 'tooltip' or old.kind == 'theme-control' or old.kind == 'category-icon' then
+            if old.kind == 'tooltip' then
                 return
             end
             if isTooltip(obj) then
@@ -1403,18 +1424,7 @@ local function installGalaxy()
         local p = obj.Parent
         local r = record(obj, root)
         local inColor = colorControl(obj, root)
-        local iconImage = categoryImage(obj)
-        if themeControl(obj) then
-            r.kind = 'theme-control'
-            chromeRecords[obj] = r
-            target(r, 'Visible', false)
-        elseif iconImage then
-            r.kind = 'category-icon'
-            chromeRecords[obj] = r
-            target(r, 'Image', iconImage)
-            target(r, 'ImageColor3', WHITE)
-            suppressNative(r)
-        elseif isTooltip(obj) then
+        if isTooltip(obj) then
             styleTooltip(r)
         elseif tooltipAncestor(obj, root) then
             if obj:IsA('TextLabel') or obj:IsA('TextButton') then
@@ -1422,11 +1432,11 @@ local function installGalaxy()
             end
             if obj:IsA('ImageLabel') or obj:IsA('ImageButton') then
                 target(r, 'ImageColor3', function(c)
-                    return red(c) and TIP_BG or nil
+                    return colored(c) and muted(c) or c
                 end)
             end
             target(r, 'BackgroundColor3', function(c)
-                return red(c) and TIP_BG or nil
+                return colored(c) and muted(c) or c
             end)
         elseif obj == root then
             if obj:IsA('TextLabel') then
@@ -1444,8 +1454,14 @@ local function installGalaxy()
                 end
             end
             if obj:IsA('ImageLabel') or obj:IsA('ImageButton') then
-                if not logos[p.Name] and (chrome[obj.Name] or chrome[p.Name] or red(obj.ImageColor3)) then
-                    target(r, 'ImageColor3', WHITE)
+                if not logos[p.Name] then
+                    if chrome[obj.Name] or chrome[p.Name] then
+                        target(r, 'ImageColor3', function(c)
+                            return colored(c) and WHITE or c
+                        end)
+                    else
+                        target(r, 'ImageColor3', muted)
+                    end
                 end
             end
             if panel(obj) and not protected[obj.Name] then
@@ -1475,7 +1491,7 @@ local function installGalaxy()
                         target(r, 'BackgroundColor3', WHITE)
                     else
                         target(r, 'BackgroundColor3', function(c)
-                            return red(c) and TRACK or nil
+                            return muted(c)
                         end)
                     end
                 elseif obj:IsA('TextButton') and (m ~= nil or (wide and (holder(p) or isDrop or obj.Text ~= ''))) then
@@ -1486,17 +1502,18 @@ local function installGalaxy()
                     target(r, 'BackgroundTransparency', 1)
                 elseif obj.Name == 'Divider' or obj.Name == 'LegitDivider' then
                     target(r, 'BackgroundColor3', function(c)
-                        return red(c) and TRACK or nil
+                        return muted(c)
                     end)
-                elseif obj.BackgroundTransparency < 1 or red(obj.BackgroundColor3) then
+                elseif obj.BackgroundTransparency < 1 or colored(obj.BackgroundColor3) then
                     target(r, 'BackgroundColor3', function(c)
-                        return red(c) and BASE or nil
+                        return muted(c)
                     end)
                 end
-            elseif not protected[obj.Name] and (obj.BackgroundTransparency < 1 or red(obj.BackgroundColor3)) then
-                target(r, 'BackgroundColor3', function(c)
-                    return red(c) and BASE or nil
-                end)
+            elseif not logos[obj.Name] then
+                target(r, 'BackgroundColor3', muted)
+            end
+            if obj.Name == 'Fill' or obj.Name == 'Slider' or obj.Name == 'Knob' then
+                target(r, 'BackgroundColor3', muted)
             end
             if obj:IsA('ScrollingFrame') then
                 target(r, 'ScrollBarImageColor3', Color3.fromRGB(122, 125, 157))
@@ -1520,9 +1537,6 @@ local function installGalaxy()
         scopes[root] = info
         info.connections[1] = root.DescendantAdded:Connect(function(obj)
             if alive() and not excluded(obj, root) then
-                if obj:IsA('GuiObject') or obj:IsA('UIStroke') then
-                    style(root, obj)
-                end
                 pending[obj] = root
                 if obj.Name == 'Title' or obj.Name == 'Children' or obj:IsA('UIListLayout') or obj:IsA('UIGridLayout') or obj:IsA('UIPageLayout') then
                     local p = obj.Parent
@@ -1573,7 +1587,6 @@ local function installGalaxy()
         table.clear(removed)
         table.clear(scopes)
         table.clear(deadScopes)
-        table.clear(chromeRecords)
     end)
 
     local function rootCandidate(child)
@@ -1736,7 +1749,6 @@ local function installGalaxy()
             end
         end
     end
-    local chromeElapsed = 0
     local frameSignal = Run.PreRender or Run.RenderStepped or Run.Heartbeat
     heartbeat = frameSignal:Connect(function(dt)
         if not alive() then
@@ -1783,25 +1795,15 @@ local function installGalaxy()
         for obj, r in pairs(dirty) do
             dirty[obj] = nil
             if records[obj] == r and belongs(obj, r.root) then
-                apply(r)
+                local ok, reason = pcall(apply, r)
+                if not ok then
+                    state.SilkUpdateError = tostring(reason)
+                    release(r, true)
+                end
             end
             changed = changed + 1
             if changed >= 160 then
                 break
-            end
-        end
-        chromeElapsed = chromeElapsed + dt
-        if chromeElapsed >= .25 then
-            chromeElapsed = 0
-            for obj, r in pairs(chromeRecords) do
-                if records[obj] == r and belongs(obj, r.root) then
-                    local ok, err = pcall(apply, r)
-                    if not ok then
-                        state.ChromeError = tostring(err)
-                    end
-                else
-                    chromeRecords[obj] = nil
-                end
             end
         end
         styling = false
@@ -3448,7 +3450,82 @@ end
 local function installCape()
     local cape = vape.Legit and vape.Legit.Modules and vape.Legit.Modules.Cape
     assert(type(cape) == 'table', 'Native Cape unavailable')
+    local texture = cape.Options and cape.Options.Texture
+    local stockImage = 'rbxassetid://14637958134'
+    local stockColor = Color3.new()
+    local legacyPaths = {
+        'newvape/assets/azura/cape.png',
+        'newvape/assets/azura/AZURA_v36_cape.png',
+        'newvape/assets/azura/AZURA_v37_cape.png',
+        'AZURA_assets/AZURA_v36_cape.png',
+        'AZURA_assets/AZURA_v37_cape.png'
+    }
+    local legacyNames, legacyIds, legacyParts = {}, {}, {}
+    local function normalize(value)
+        if type(value) ~= 'string' then
+            return ''
+        end
+        return (value:gsub('\\', '/'):lower():gsub('^rbxasset://', ''):gsub('^%./', ''))
+    end
+    for _, oldPath in ipairs(legacyPaths) do
+        legacyNames[normalize(oldPath)] = true
+        local register = getcustomasset or getsynasset
+        if type(register) == 'function' and type(isfile) == 'function' then
+            local ok, id = pcall(function()
+                if isfile(oldPath) then
+                    return register(oldPath)
+                end
+            end)
+            if ok and type(id) == 'string' and id ~= '' then
+                legacyIds[id] = true
+            end
+        end
+    end
+    local function isAzuraTexture(value)
+        if type(value) ~= 'string' then
+            return false
+        end
+        local normalized = normalize(value)
+        if legacyNames[normalized] or legacyIds[value] then
+            return true
+        end
+        return normalized:match('azura_assets/azura_v%d+_cape%.png$') ~= nil
+            or normalized:match('newvape/assets/azura/azura_v%d+_cape%.png$') ~= nil
+            or normalized:match('newvape/assets/azura/cape%.png$') ~= nil
+    end
+    local function resetLegacyTexture()
+        if type(texture) ~= 'table' or type(texture.SetValue) ~= 'function' or not isAzuraTexture(texture.Value) then
+            return false
+        end
+        local camera = workspace.CurrentCamera
+        if cape.Enabled and camera then
+            for _, part in ipairs(camera:GetChildren()) do
+                if part:IsA('Part') and part.Size == Vector3.new(2, 4, 0.1) then
+                    local surface = part:FindFirstChildOfClass('SurfaceGui')
+                    local image = surface and surface:FindFirstChildOfClass('ImageLabel')
+                    if image and surface.Adornee == part then
+                        legacyParts[part] = true
+                    end
+                end
+            end
+        end
+        local ok, err = pcall(texture.SetValue, texture, '')
+        if not ok or texture.Value ~= '' then
+            state.CapeMigrationError = tostring(ok and 'Native texture did not reset' or err)
+            return false
+        end
+        state.CapeMigrationError = nil
+        state.CapeLegacyTextureReset = true
+        if vape.Loaded == true and type(vape.Save) == 'function' then
+            pcall(vape.Save, vape)
+        end
+        return true
+    end
+    state.ResetCapeTexture = resetLegacyTexture
+    resetLegacyTexture()
     local asset, path = loadAzuraImage('cape.png', decodeAzuraImage(EmbeddedAssets.cape()))
+    legacyIds[asset] = true
+    legacyNames[normalize(path)] = true
 
     local player = game:GetService('Players').LocalPlayer
     local white = Color3.new(1, 1, 1)
@@ -3485,21 +3562,38 @@ local function installCape()
             return
         end
 
-        if not patches[part] then
+        if not patches[part] or patches[part].Label ~= image or image.Image ~= asset then
+            local legacy = legacyParts[part] or isAzuraTexture(image.Image)
             patches[part] = {
                 Label = image,
-                Image = image.Image,
-                ImageColor = image.ImageColor3,
-                PartColor = part.Color
+                Image = legacy and stockImage or image.Image,
+                ImageColor = legacy and white or image.ImageColor3,
+                PartColor = legacy and stockColor or part.Color
             }
+            legacyParts[part] = nil
         end
 
-        image.Image = asset
-        image.ImageColor3 = white
-        part.Color = white
+        if image.Image ~= asset then
+            image.Image = asset
+        end
+        if image.ImageColor3 ~= white then
+            image.ImageColor3 = white
+        end
+        if part.Color ~= white then
+            part.Color = white
+        end
     end
 
     local function sweep()
+        if stopped or not alive() then
+            return
+        end
+        resetLegacyTexture()
+        for part in pairs(legacyParts) do
+            if not part.Parent then
+                legacyParts[part] = nil
+            end
+        end
         for part in pairs(patches) do
             if not part.Parent then
                 patches[part] = nil
@@ -3568,6 +3662,8 @@ local function installCape()
     state.CapeSweep = sweep
     undo(function(coreTeardown)
         stopped = true
+        resetLegacyTexture()
+        state.ResetCapeTexture = nil
         state.CapeSweep = nil
         if cameraConnection then
             pcall(function()
@@ -3597,6 +3693,7 @@ local function installCape()
             end
         end
         table.clear(patches)
+        table.clear(legacyParts)
     end)
 
     connections[#connections + 1] = workspace:GetPropertyChangedSignal('CurrentCamera'):Connect(watchCamera)
@@ -3902,6 +3999,9 @@ local function installLifecycle()
         wrapped = function(self, ...)
             if state.CoreUninjecting then
                 return
+            end
+            if type(state.ResetCapeTexture) == 'function' then
+                pcall(state.ResetCapeTexture)
             end
             if type(state.SaveConfig) == 'function' then
                 pcall(state.SaveConfig, false)
