@@ -1,3 +1,4 @@
+local EmbeddedAssets = {}
 
 function EmbeddedAssets.silk()
     return table.concat({
@@ -264,4 +265,4 @@ function EmbeddedAssets.branding()
     }
 end
 
-
+return EmbeddedAssets
