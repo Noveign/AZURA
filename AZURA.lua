@@ -551,7 +551,7 @@ local state = {
     Vape = vape,
     FSF = fsf,
     Applier = thefunny,
-    ReloadVersion = 37,
+    ReloadVersion = 38,
     Initializing = true,
     Status = 'initializing',
     GalaxyPanels = 0,
@@ -880,6 +880,7 @@ local function installGalaxy()
     local DROP_BG = Color3.fromRGB(25, 28, 50)
     local records, surfaces, scopes, pending, dirty, removed = {}, {}, {}, {}, {}, {}
     local deadScopes = {}
+    local chromeRecords = {}
     local rootConnections = {}
     local styling = false
     local stats = {
@@ -1039,7 +1040,7 @@ local function installGalaxy()
         if records[r.obj] ~= r then
             return
         end
-        records[r.obj], dirty[r.obj], surfaces[r.obj] = nil, nil, nil
+        records[r.obj], dirty[r.obj], surfaces[r.obj], chromeRecords[r.obj] = nil, nil, nil, nil
         disconnectAll(r.connections)
         for _, made in ipairs(r.made) do
             pcall(function()
@@ -1250,6 +1251,47 @@ local function installGalaxy()
         return false
     end
 
+    local categoryImages = {
+        Combat = 'rbxassetid://14368312652',
+        Blatant = 'rbxassetid://14368306745',
+        Render = 'rbxassetid://14368350193',
+        Utility = 'rbxassetid://14368359107',
+        World = 'rbxassetid://14368362492'
+    }
+
+    local function categoryImage(obj)
+        if obj.Name ~= 'Icon' or not obj.Parent or not (obj:IsA('ImageLabel') or obj:IsA('ImageButton')) then
+            return nil
+        end
+        local parent = obj.Parent
+        local name = parent.Name:gsub('Category$', '')
+        local category = vape.Categories and vape.Categories[name]
+        if category and (category.Object == parent or (category.Button and category.Button.Object == parent)) then
+            return categoryImages[name]
+        end
+        if parent:IsA('TextButton') and parent:IsDescendantOf(mainWindow) then
+            return categoryImages[name]
+        end
+        return nil
+    end
+
+    local function themeControl(obj)
+        local option = vape.GUIColor
+        local slider = type(option) == 'table' and option.Object or nil
+        if typeof(slider) ~= 'Instance' then
+            return false
+        end
+        if obj == slider then
+            return true
+        end
+        if obj.Parent == slider.Parent then
+            local name = obj.Name
+            local prefix = slider.Name
+            return name == prefix .. 'Custom color' or name == prefix .. 'Saturation' or name == prefix .. 'Vibrance'
+        end
+        return false
+    end
+
     local function isTooltip(obj)
         local n = obj.Name:lower()
         return obj:IsA('GuiObject') and (n == 'tooltip' or n == 'floatingtooltip' or n == 'moduletooltip' or n:match('tooltip$') ~= nil)
@@ -1343,7 +1385,7 @@ local function installGalaxy()
         end
         local old = records[obj]
         if old then
-            if old.kind == 'tooltip' then
+            if old.kind == 'tooltip' or old.kind == 'theme-control' or old.kind == 'category-icon' then
                 return
             end
             if isTooltip(obj) then
@@ -1361,7 +1403,18 @@ local function installGalaxy()
         local p = obj.Parent
         local r = record(obj, root)
         local inColor = colorControl(obj, root)
-        if isTooltip(obj) then
+        local iconImage = categoryImage(obj)
+        if themeControl(obj) then
+            r.kind = 'theme-control'
+            chromeRecords[obj] = r
+            target(r, 'Visible', false)
+        elseif iconImage then
+            r.kind = 'category-icon'
+            chromeRecords[obj] = r
+            target(r, 'Image', iconImage)
+            target(r, 'ImageColor3', WHITE)
+            suppressNative(r)
+        elseif isTooltip(obj) then
             styleTooltip(r)
         elseif tooltipAncestor(obj, root) then
             if obj:IsA('TextLabel') or obj:IsA('TextButton') then
@@ -1520,6 +1573,7 @@ local function installGalaxy()
         table.clear(removed)
         table.clear(scopes)
         table.clear(deadScopes)
+        table.clear(chromeRecords)
     end)
 
     local function rootCandidate(child)
@@ -1682,6 +1736,7 @@ local function installGalaxy()
             end
         end
     end
+    local chromeElapsed = 0
     local frameSignal = Run.PreRender or Run.RenderStepped or Run.Heartbeat
     heartbeat = frameSignal:Connect(function(dt)
         if not alive() then
@@ -1733,6 +1788,20 @@ local function installGalaxy()
             changed = changed + 1
             if changed >= 160 then
                 break
+            end
+        end
+        chromeElapsed = chromeElapsed + dt
+        if chromeElapsed >= .25 then
+            chromeElapsed = 0
+            for obj, r in pairs(chromeRecords) do
+                if records[obj] == r and belongs(obj, r.root) then
+                    local ok, err = pcall(apply, r)
+                    if not ok then
+                        state.ChromeError = tostring(err)
+                    end
+                else
+                    chromeRecords[obj] = nil
+                end
             end
         end
         styling = false
